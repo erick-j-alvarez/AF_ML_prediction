@@ -128,3 +128,46 @@ ggplot(plot_data, aes(x = seconds, y = amplitude)) +
   theme_bw()
 
 count(outcomes, category)
+
+# Plot one random known AFib sample and one known non-AFib sample ----
+set.seed(7)
+
+example_rows <- tibble(
+  row = c(
+    sample(which(truth == "AFIB"), 1),
+    sample(which(truth == "not AFIB"), 1)
+  ),
+  group = c("AFib", "Not AFib")
+)
+
+waveform_data <- purrr::map_dfr(seq_len(nrow(example_rows)), function(i) {
+  row_number <- example_rows$row[i]
+  
+  tibble(
+    group = example_rows$group[i],
+    seconds = (seq_len(ncol(x)) - 1) / 400,
+    amplitude = as.numeric(x[row_number, ])
+  )
+})
+
+print(example_rows)  # Shows which rows were plotted
+
+ggplot(waveform_data, aes(x = seconds, y = amplitude, color = group)) +
+  geom_line(linewidth = 0.35) +
+  facet_wrap(~group, ncol = 1) +
+  scale_color_manual(values = c(
+    "Afib" = "#1F77B4",
+    "Not AFib" = "#2F5597"
+  )) +
+  labs(
+    title = "Example ECG readings",
+    x = "Time (seconds)",
+    y = "ECG amplitude"
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(color = "#174A7E", face = "bold"),
+    strip.background = element_rect(fill = "#DCEEFF", color = "#174A7E"),
+    strip.text = element_text(color = "#174A7E", face = "bold")
+  )
