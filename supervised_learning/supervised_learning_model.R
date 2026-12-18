@@ -2,9 +2,15 @@ library(tidyverse)
 library(keras3)
 library(tensorflow)
 
-# PRE-PROCESSING 
-train_data <- read_csv("archive/traindata.csv")
-test_data <- read_csv("archive/testdata.csv")
+####################################################################################################
+####################################################################################################
+# SUPERVISED LEARNING 
+####################################################################################################
+####################################################################################################
+
+# DATA PRE-PROCESSING 
+train_data <- read_csv("../archive/traindata.csv")
+test_data <- read_csv("../archive/testdata.csv")
 
 # confirm files follow all expected dimensions and are only num data type 
 stopifnot(
@@ -22,7 +28,9 @@ stopifnot(
   all(is.finite(as.matrix(test_data)))
 )
 
-# PREPARING SUPERVISED LEARNING DATA 
+####################################################################################################
+
+# PREPARING DATA 
 # signal data for the first 1000 recordings of train_data (we know the labels for this data)
 labeled_ecg_signals <- as.matrix(train_data[1:1000, ])
 
@@ -47,11 +55,13 @@ train_idx <- c(afib_rows[1:350], healthy_rows[1:350])
 val_idx <- c(afib_rows[351:425], healthy_rows[351:425])
 test_idx <- c(afib_rows[426:500], healthy_rows[426:500])
 
-# select signal rows and their matching labels (for each class)
-train_ecg_signals <- labeled_ecg_signals[train_idx, , drop = FALSE] # drop = FALSE maintains matrix structure for sake of CNN function
+# select signal rows for each dataset
+# drop = FALSE maintains matrix structure for sake of CNN function
+train_ecg_signals <- labeled_ecg_signals[train_idx, , drop = FALSE] 
 val_ecg_signals <- labeled_ecg_signals[val_idx, , drop = FALSE]
 test_ecg_signals <- labeled_ecg_signals[test_idx, , drop = FALSE]
 
+# select corresponding class labels for each dataset
 train_afib_status <- afib_status[train_idx]
 val_afib_status <- afib_status[val_idx]
 test_afib_status <- afib_status[test_idx]
@@ -64,10 +74,12 @@ to_model_input <- function(ecg_signals) {
     )
 }
 
-# recordings x time points x channels 
+# ECG recordings x time points x signal channel 
 train_model_input <- to_model_input(train_ecg_signals)
 val_model_input <- to_model_input(val_ecg_signals)
 test_model_input <- to_model_input(test_ecg_signals)
+
+####################################################################################################
 
 # SUPERVISED LEARNING MODEL DESIGN 
 supervised_afib_model <- keras_model_sequential(input_shape = c(4000, 1)) |>
@@ -95,6 +107,8 @@ supervised_afib_model |> compile(
   metrics = c("accuracy", "AUC")
 )
 
+####################################################################################################
+
 # TRAINING AND VALIDATION 
 # train only using data with labels 
 supervised_history <- supervised_afib_model |> fit(
@@ -115,8 +129,10 @@ supervised_history <- supervised_afib_model |> fit(
   )
 )
 
+####################################################################################################
+
 # TESTING 
-# evaluate on labeled test subset 
+# evaluate on labeled test data 
 supervised_afib_model |>
   evaluate(test_model_input, test_afib_status, verbose = 0)
 
@@ -127,9 +143,7 @@ supervised_test_probabilities <- as.numeric(
 
 supervised_test_predictions <- as.integer(supervised_test_probabilities >= 0.5)
 
-supervised_test_predictions
-
-# compare predicted classes with the known labels
+# compare predicted classes with the known labels (confusion matrix)
 supervised_test_confusion_matrix <- table(
   actual = factor(test_afib_status, levels = c(0, 1),
                   labels = c("Healthy", "AFib")),
@@ -139,22 +153,14 @@ supervised_test_confusion_matrix <- table(
 
 supervised_test_confusion_matrix
 
-
-
-
-
-
-
-
-
-
-
-
-
+####################################################################################################
+####################################################################################################
+# SEMI-SUPERVISED LEARNING 
+####################################################################################################
+####################################################################################################
 
 # PSEUDO-LABEL TRAINING DATA EXTENSION
 # PREDICT CLASSES FOR THE 19,000 UNLABELED TRAINING SIGNALS
-# Run predictions in batches to limit memory use.
 predict_unlabeled_in_batches <- function(model, ecg_signals,
                                          batch_size = 256) {
   probabilities <- numeric(nrow(ecg_signals))
@@ -167,12 +173,10 @@ predict_unlabeled_in_batches <- function(model, ecg_signals,
     batch_input <- to_model_input(
       ecg_signals[batch_rows, , drop = FALSE]
     )
-    
     probabilities[batch_rows] <- as.numeric(
       model |> predict(batch_input, verbose = 0)
     )
   }
-  
   probabilities
 }
 
@@ -181,7 +185,7 @@ unlabeled_afib_probabilities <- predict_unlabeled_in_batches(
   unlabeled_ecg_signals
 )
 
-# Give all 19,000 a tentative class:
+# give all 19,000 samples a tentative class
 # 1 = predicted AFib, 0 = predicted healthy
 unlabeled_predicted_status <- as.integer(
   unlabeled_afib_probabilities >= 0.5
@@ -193,11 +197,11 @@ table(factor(
   labels = c("Predicted healthy", "Predicted AFib")
 ))
 
-# Select only high-confidence predictions
+# select only high-confidence predictions
 afib_pseudo_rows <- which(unlabeled_afib_probabilities >= 0.95)
 healthy_pseudo_rows <- which(unlabeled_afib_probabilities <= 0.05)
 
-# # Keep up to 2,000 of the most confident predictions per class
+# # keep up to 2,000 of the most confident predictions per class
 max_pseudo_per_class <- 2000
 
 afib_pseudo_rows <- afib_pseudo_rows[
@@ -211,13 +215,14 @@ healthy_pseudo_rows <- healthy_pseudo_rows[
 ]
 healthy_pseudo_rows <- head(healthy_pseudo_rows, max_pseudo_per_class)
 
+# # un-comment rows below and comment rows directly above, starting at "max_psuedo_per_class", to get non-constrained pseudo-labeled samples
 # afib_pseudo_rows <- which(unlabeled_afib_probabilities >= 0.95)
 # healthy_pseudo_rows <- which(unlabeled_afib_probabilities <= 0.05)
 
 cat("High-confidence AFib predictions:", length(afib_pseudo_rows), "\n")
 cat("High-confidence healthy predictions:", length(healthy_pseudo_rows), "\n")
 
-# Combine the selected pseudo-labeled signals and their predicted labels
+# combine the pseudo-labeled signals and their predicted labels
 pseudo_labeled_ecg_signals <- rbind(
   unlabeled_ecg_signals[afib_pseudo_rows, , drop = FALSE],
   unlabeled_ecg_signals[healthy_pseudo_rows, , drop = FALSE]
@@ -228,7 +233,7 @@ pseudo_afib_status <- c(
   rep(0L, length(healthy_pseudo_rows))
 )
 
-# Add them to the original labeled training data
+# add pseudo-labeled samples to the original labeled training data
 combined_train_ecg_signals <- rbind(
   train_ecg_signals,
   pseudo_labeled_ecg_signals
@@ -243,13 +248,13 @@ combined_train_model_input <- to_model_input(
   combined_train_ecg_signals
 )
 
-# Give the original known labels more weight than the model's guesses
+# give the original known labels more weight than the model's predictions
 train_sample_weights <- c(
   rep(1.0, length(train_afib_status)),
   rep(0.1, length(pseudo_afib_status))
 )
 
-# Build a new model with the same architecture
+# build a new model with the same architecture
 tensorflow::set_random_seed(1)
 
 pseudo_labeled_afib_model <- keras_model_sequential(
@@ -279,8 +284,8 @@ pseudo_labeled_afib_model |> compile(
   metrics = c("accuracy", "AUC")
 )
 
-# Train using known labels plus the selected pseudo-labels.
-# Keep the same validation set and holdout test set.
+# train using combined pseudo-labeled dataset
+# keep same validation set 
 pseudo_labeled_history <- pseudo_labeled_afib_model |> fit(
   combined_train_model_input,
   combined_train_afib_status,
@@ -297,7 +302,7 @@ pseudo_labeled_history <- pseudo_labeled_afib_model |> fit(
   )
 )
 
-# Test the new model on the same labeled holdout recordings
+# test model on same test set
 pseudo_labeled_afib_model |>
   evaluate(test_model_input, test_afib_status, verbose = 0)
 
@@ -319,7 +324,12 @@ pseudo_labeled_test_confusion_matrix <- table(
 
 pseudo_labeled_test_confusion_matrix
 
+####################################################################################################
+####################################################################################################
 # VISUALIZATION 
+####################################################################################################
+####################################################################################################
+
 # SUPERVISED RESULTS 
 supervised_plot_data <- as.data.frame(supervised_test_confusion_matrix) |>
   group_by(actual) |>
@@ -329,7 +339,7 @@ supervised_plot_data <- as.data.frame(supervised_test_confusion_matrix) |>
 supervised_accuracy <- sum(diag(supervised_test_confusion_matrix)) /
   sum(supervised_test_confusion_matrix)
 
-# Put Healthy at the top and AFib at the bottom
+# Healthy at top and AFib on the bottom 
 supervised_plot_data$actual <- factor(
   supervised_plot_data$actual,
   levels = c("AFib", "Healthy")
@@ -363,7 +373,10 @@ ggsave(
   dpi = 300
 )
 
+####################################################################################################
+
 # SEMI-SUPERVISED RESULTS 
+# you will want to change this plot's saved png title and add additional subtitles depending on if you are running the unconstrained or constrained pseudo-labeled code seen in rows 204 - 220
 pseudo_labeled_plot_data <-
   as.data.frame(pseudo_labeled_test_confusion_matrix) |>
   group_by(actual) |>
@@ -374,7 +387,7 @@ pseudo_labeled_accuracy <-
   sum(diag(pseudo_labeled_test_confusion_matrix)) /
   sum(pseudo_labeled_test_confusion_matrix)
 
-# Put Healthy at the top and AFib at the bottom
+# Healthy at top and AFib on the bottom 
 pseudo_labeled_plot_data$actual <- factor(
   pseudo_labeled_plot_data$actual,
   levels = c("AFib", "Healthy")
